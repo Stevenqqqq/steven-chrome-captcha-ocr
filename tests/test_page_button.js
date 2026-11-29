@@ -362,3 +362,31 @@ test("desktop page button resets back to 辨識 after Enter advances to the next
   assert.equal(mainRow.children[0].textContent, "🔍 辨識");
   ctrl.close();
 });
+
+test("desktop page button prewarms once on button hover or target focus, never on mount", async () => {
+  const { doc, input } = createDesktopFixture({ withCaptcha: true });
+  const sent = [];
+  const ctrl = pageButton.mountDesktopPageButton({
+    doc,
+    sendMessage: async (msg) => {
+      sent.push(msg.type);
+      return { ok: true };
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent, [], "Mounting must not send warmup");
+
+  const host = doc.getElementById(pageButton.HOST_ID);
+  const [, pill] = host.shadowRoot.children;
+  const [, mainRow] = pill.children;
+  // Hovering trigger button sends OCR_BG_WARMUP once.
+  mainRow.children[0].dispatchEvent(new Event("pointerenter"));
+  mainRow.children[0].dispatchEvent(new Event("pointerenter"));
+  // Focusing the target input within cooldown deduplicates.
+  const focusEvt = new Event("focusin", { bubbles: true });
+  Object.defineProperty(focusEvt, "target", { value: input });
+  doc.dispatchEvent(focusEvt);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent, ["OCR_BG_WARMUP"]);
+  ctrl.close();
+});

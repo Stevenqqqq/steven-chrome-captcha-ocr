@@ -682,3 +682,66 @@ test("mobile pill resets back to idle after image load or Enter clears the input
   assert.equal(ui.getUiState().mode, "idle");
   ui.close();
 });
+
+test("mobile prewarm skips uncached network assets, warms cached IDB assets, and triggers on target focus", async () => {
+  const idb = makeMemoryIndexedDb();
+  let networkCalls = 0;
+  const loader = mobile.createAssetLoader({
+    indexedDB: idb,
+    gmRequest: ({ onload }) => {
+      networkCalls += 1;
+      onload({ status: 200, response: new ArrayBuffer(2048) });
+    },
+  });
+  let createCalls = 0;
+  const fakeOrt = {
+    env: { wasm: {} },
+    InferenceSession: {
+      async create() {
+        createCalls += 1;
+        return { inputNames: ["input1"], outputNames: ["output"], async release() {} };
+      },
+    },
+  };
+  const officialCharset = { blank_index: 0, target_height: 64, ascii_entries: [{ index: 1, char: "A" }] };
+  const engine = mobile.createMobileOcrEngine({
+    getOrt: () => fakeOrt,
+    assetLoader: loader,
+    browserOcr,
+    officialCharset,
+    fusionConfig: null,
+    idleMs: 90_000,
+  });
+
+  // Uncached -> prewarm must not hit network or create sessions.
+  assert.equal(await engine.prewarm(), false);
+  assert.equal(networkCalls, 0);
+  assert.equal(createCalls, 0);
+
+  // Populate IndexedDB cache, evict memory cache, then verify prewarm loads from IDB with 0 network calls.
+  await loader.getBinary("ort/ort-wasm-simd-threaded.wasm", ["https://example.com/ort.wasm"]);
+  await loader.getBinary("official/common_old.onnx", ["https://example.com/official.onnx"]);
+  loader.clearMemoryCache();
+  networkCalls = 0;
+
+  assert.equal(await engine.prewarm(), true);
+  assert.equal(networkCalls, 0);
+  assert.equal(createCalls, 1);
+  assert.equal(engine.getState().hasIdleTimer, true);
+  await engine.dispose();
+
+  // Verify focusin on the matched target input invokes engine.prewarm().
+  const { doc, input } = createMobileDomFixture();
+  let prewarmCalls = 0;
+  const ui = mobile.mountMobileCaptchaUi({
+    doc,
+    detect,
+    engine: { prewarm: async () => { prewarmCalls += 1; } },
+    observeMutations: false,
+  });
+  const focusEvt = new Event("focusin", { bubbles: true });
+  Object.defineProperty(focusEvt, "target", { value: input });
+  doc.dispatchEvent(focusEvt);
+  assert.equal(prewarmCalls, 1);
+  ui.close();
+});

@@ -284,9 +284,21 @@
       }
     }
 
+    async function hasCachedAsset(key) {
+      if (memoryCache.has(key)) return true;
+      const fromDb = await readIdbAsset(dbPromise, key);
+      if (fromDb && fromDb.byteLength >= minBytes) {
+        memoryCache.set(key, fromDb);
+        persistedKeys.add(key);
+        return true;
+      }
+      return false;
+    }
+
     return {
       getBinary,
       fetchRawBytes,
+      hasCachedAsset,
       clearMemoryCache() {
         for (const key of persistedKeys) memoryCache.delete(key);
         persistedKeys.clear();
@@ -710,7 +722,7 @@
       }, idleMs);
     }
 
-    async function configureOrtWasm(ortInstance) {
+    async function configureOrtWasm(ortInstance, prefetchedWasmBytes = null) {
       const wasmEnv = ortInstance?.env?.wasm;
       if (!wasmEnv) return;
       wasmEnv.wasmPaths = assets.ORT_WASM_DIR;
@@ -718,7 +730,7 @@
       wasmEnv.proxy = false;
       if (!wasmEnv.wasmBinary && assetLoader) {
         onStatus?.("載入推論引擎...");
-        const wasmBytes = await assetLoader.getBinary(
+        const wasmBytes = prefetchedWasmBytes || await assetLoader.getBinary(
           "ort/ort-wasm-simd-threaded.wasm",
           assets.ORT_WASM_URLS,
         );
@@ -736,7 +748,24 @@
         if (!ortInstance || typeof ortInstance.InferenceSession?.create !== "function") {
           throw new Error("onnxruntime-web 尚未載入，請確認網路或 Safari 權限");
         }
-        await configureOrtWasm(ortInstance);
+        // Overlap IndexedDB / binary reads for WASM runtime + official ONNX model in parallel.
+        let prefetchedWasm = null;
+        if (assetLoader && !ortInstance.env?.wasm?.wasmBinary) {
+          onStatus?.("載入推論引擎...");
+          const loads = [
+            assetLoader.getBinary("ort/ort-wasm-simd-threaded.wasm", assets.ORT_WASM_URLS),
+          ];
+          if (officialCharset && assets.MODEL_URLS?.["official/common_old.onnx"]) {
+            loads.push(
+              assetLoader.getBinary(
+                "official/common_old.onnx",
+                assets.MODEL_URLS["official/common_old.onnx"],
+              ).catch(() => null),
+            );
+          }
+          [prefetchedWasm] = await Promise.all(loads);
+        }
+        await configureOrtWasm(ortInstance, prefetchedWasm);
 
         const buildAndWarm = async (includeFusion) => {
           onStatus?.("載入離線模型...");
@@ -779,6 +808,24 @@
       }
     }
 
+    async function prewarm() {
+      if (runtime || initPromise || inFlight > 0) return Boolean(runtime);
+      if (typeof assetLoader?.hasCachedAsset !== "function") return false;
+      const [hasWasm, hasOfficial] = await Promise.all([
+        assetLoader.hasCachedAsset("ort/ort-wasm-simd-threaded.wasm"),
+        officialCharset ? assetLoader.hasCachedAsset("official/common_old.onnx") : Promise.resolve(true),
+      ]);
+      if (!hasWasm || !hasOfficial) return false;
+      try {
+        await ensureRuntime();
+        if (inFlight === 0 && releaseWhenIdle) await releaseForIdle();
+        else if (inFlight === 0 && runtime) scheduleIdleTimer();
+        return Boolean(runtime);
+      } catch {
+        return false;
+      }
+    }
+
     async function recognizeRgba(params) {
       cancelIdleTimer();
       inFlight += 1;
@@ -796,6 +843,7 @@
     return {
       IDLE_TIMEOUT_MS: idleMs,
       ensureRuntime,
+      prewarm,
       recognizeRgba,
       dispose: releaseForIdle,
       releaseForIdle,
@@ -1332,6 +1380,12 @@
         }
       } else {
         const triggerBtn = makeButton("🔍 辨識驗證碼", "primary-btn", () => recognizeCurrent());
+        const triggerPrewarm = () => {
+          if (!closed && mode === "idle" && doc.visibilityState !== "hidden") {
+            engine.prewarm?.().catch?.(() => {});
+          }
+        };
+        triggerBtn.addEventListener(usePointer ? "pointerdown" : "touchstart", triggerPrewarm, { passive: true });
         mainRow.replaceChildren(triggerBtn, closeBtn);
       }
 
@@ -1589,6 +1643,13 @@
       render();
     }
 
+    function onFocusIn(event) {
+      if (event?.target && currentTarget?.input === event.target && mode === "idle" && doc.visibilityState !== "hidden") {
+        engine.prewarm?.().catch?.(() => {});
+      }
+      scheduleScan();
+    }
+
     function close() {
       if (closed) return;
       closed = true;
@@ -1599,13 +1660,13 @@
       observer?.disconnect();
       observer = null;
       dragHandle.removeEventListener(startEvent, startDrag);
-      doc.removeEventListener?.("focusin", scheduleScan, true);
+      doc.removeEventListener?.("focusin", onFocusIn, true);
       detachHost();
       onClose?.();
     }
 
     host[disposeHostSymbol] = close;
-    doc.addEventListener?.("focusin", scheduleScan, true);
+    doc.addEventListener?.("focusin", onFocusIn, true);
 
     if (observeMutations && typeof win.MutationObserver === "function" && doc.body) {
       observer = new win.MutationObserver((mutations) => {

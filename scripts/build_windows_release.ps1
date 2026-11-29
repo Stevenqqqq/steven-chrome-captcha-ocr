@@ -75,6 +75,7 @@ if (-not $SkipTests) {
         "tests\test_feedback_helpers.js",
         "tests\test_floating_pill.js",
         "tests\test_mobile_userscript.js",
+        "tests\test_page_button.js",
         "tests\test_picker.js",
         "tests\test_popup_startup.js",
         "tests\test_site_profiles.js"
@@ -89,6 +90,7 @@ if (-not $SkipTests) {
         "extension\feedback_helpers.js",
         "extension\floating_pill.js",
         "extension\offscreen.js",
+        "extension\page_button.js",
         "extension\picker.js",
         "extension\popup.js",
         "extension\popup_startup.js",

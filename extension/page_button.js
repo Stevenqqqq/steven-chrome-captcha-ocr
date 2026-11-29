@@ -601,6 +601,7 @@
     let idleUsesRic = false;
     let watchedTarget = null;
     let refreshTimers = [];
+    let lastWarmupAt = 0;
 
     function startDrag(event) {
       if (drag || event.button !== 0 || event.isPrimary === false) return;
@@ -877,6 +878,7 @@
       } else {
         const triggerBtn = makeButton("🔍 辨識", "primary-btn", () => recognizeCurrent());
         triggerBtn.title = "辨識並填入驗證碼（快捷鍵 Ctrl+Shift+Y）";
+        triggerBtn.addEventListener("pointerenter", requestPrewarm);
         mainRow.replaceChildren(triggerBtn, closeBtn);
       }
 
@@ -974,6 +976,14 @@
       }
     }
 
+    function requestPrewarm() {
+      if (closed || mode !== "idle" || !currentTarget || doc.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastWarmupAt < 60_000) return;
+      lastWarmupAt = now;
+      Promise.resolve(sendMessage({ type: "OCR_BG_WARMUP" })).catch(() => {});
+    }
+
     function onFocusIn(event) {
       const target = event?.target;
       if (!editableInput(target)) return;
@@ -982,12 +992,14 @@
         (host.isConnected || host.parent)
         && currentTarget?.input?.isConnected !== false
         && currentTarget?.image?.isConnected !== false
-        && target !== currentTarget.input
         && elementIdentity(currentTarget.image, win) === currentIdentity
       ) {
+        if (target === currentTarget.input) requestPrewarm();
         return;
       }
-      scan().catch(() => {});
+      scan().then((mounted) => {
+        if (mounted && currentTarget?.input === target) requestPrewarm();
+      }).catch(() => {});
     }
 
     function invalidateProfileCache() {

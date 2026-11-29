@@ -11,6 +11,7 @@ const {
   openShortcutPopup,
   recognizeFromPage,
   registerShortcut,
+  warmupFromPage,
 } = require("../extension/background.js");
 
 
@@ -178,4 +179,60 @@ test("recognizeFromPage honors enginePreference and falls back cleanly between o
   assert.equal(r3.answer, "ABCD");
   assert.equal(calls[0][0], "python");
   assert.equal(calls[1][0], "browser");
+});
+
+test("warmupFromPage skips python preference, already-open offscreen, and missing manifests, and warms when ready", async () => {
+  let pref = "python";
+  let existing = [];
+  let manifestBundles = { official: {} };
+  const sent = [];
+  let created = 0;
+
+  const chromeApi = {
+    storage: { local: { get: async () => ({ enginePreference: pref }) } },
+    runtime: {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      getContexts: async () => existing,
+      sendMessage: async (msg) => {
+        sent.push(msg);
+        return { ok: true, ready: true, models: ["official"] };
+      },
+    },
+    offscreen: {
+      createDocument: async () => {
+        created += 1;
+        existing = [{ documentUrl: `chrome-extension://test/${OFFSCREEN_DOCUMENT}` }];
+      },
+    },
+  };
+  const fakeFetch = async () => ({
+    ok: true,
+    json: async () => ({ bundles: manifestBundles }),
+  });
+
+  // 1. Python preferred -> never spawns Offscreen.
+  const skippedPython = await warmupFromPage(chromeApi, fakeFetch);
+  assert.equal(skippedPython.skipped, true);
+  assert.equal(created, 0);
+  assert.equal(sent.length, 0);
+
+  // 2. Auto preference but no bundled models -> skips without spawning Offscreen.
+  pref = "auto";
+  manifestBundles = {};
+  const skippedNoModels = await warmupFromPage(chromeApi, fakeFetch);
+  assert.equal(skippedNoModels.skipped, true);
+  assert.equal(created, 0);
+
+  // 3. Auto preference with bundled official model -> creates Offscreen and warms via OCR_HEALTH.
+  manifestBundles = { official: {} };
+  const warmed = await warmupFromPage(chromeApi, fakeFetch);
+  assert.equal(warmed.ok, true);
+  assert.equal(created, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "OCR_HEALTH");
+
+  // 4. Subsequent warmup while already open -> instant no-op.
+  const already = await warmupFromPage(chromeApi, fakeFetch);
+  assert.equal(already.alreadyWarm, true);
+  assert.equal(sent.length, 1);
 });

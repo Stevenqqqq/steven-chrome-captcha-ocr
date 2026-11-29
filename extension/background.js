@@ -60,6 +60,38 @@
     }
   }
 
+  async function warmupFromPage(chromeApi, fetchImpl = globalThis.fetch) {
+    let pref = "auto";
+    try {
+      const stored = await chromeApi?.storage?.local?.get?.(ENGINE_PREF_KEY);
+      if (["auto", "browser", "python"].includes(stored?.[ENGINE_PREF_KEY])) {
+        pref = stored[ENGINE_PREF_KEY];
+      }
+    } catch {
+      // Default to auto if storage is unavailable.
+    }
+    if (pref === "python") {
+      return { ok: true, skipped: true, reason: "python_preferred" };
+    }
+    if (await hasOffscreenDocument(chromeApi)) {
+      return { ok: true, alreadyWarm: true };
+    }
+    if (typeof chromeApi?.runtime?.getURL === "function" && typeof fetchImpl === "function") {
+      try {
+        const res = await fetchImpl(chromeApi.runtime.getURL("models/bundle_manifest.json"), { cache: "no-store" });
+        if (!res?.ok) return { ok: false, skipped: true, reason: "no_bundle_manifest" };
+        const manifest = await res.json();
+        const bundles = manifest?.bundles || {};
+        if (!bundles.official && !bundles.fusion_v7 && !bundles.universal) {
+          return { ok: false, skipped: true, reason: "no_bundled_models" };
+        }
+      } catch {
+        return { ok: false, skipped: true, reason: "manifest_unreadable" };
+      }
+    }
+    return forwardToOffscreen(chromeApi, { type: "OCR_HEALTH" });
+  }
+
   async function recognizeFromPage(chromeApi, payload, fetchImpl = globalThis.fetch) {
     let pref = "auto";
     try {
@@ -213,6 +245,12 @@
           .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
         return true;
       }
+      if (message?.type === "OCR_BG_WARMUP") {
+        warmupFromPage(chromeApi)
+          .then(sendResponse)
+          .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+        return true;
+      }
       if (message?.type === "OCR_PAGE_RECOGNIZE") {
         recognizeFromPage(chromeApi, message)
           .then(sendResponse)
@@ -235,6 +273,7 @@
     ensureOffscreenDocument,
     disposeOffscreenDocument,
     forwardToOffscreen,
+    warmupFromPage,
     recognizeFromPage,
     openShortcutPopup,
     registerOffscreenBridge,

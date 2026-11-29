@@ -18,10 +18,14 @@ EXTENSION_MODELS_DIR = EXTENSION_ROOT / "models"
 DEFAULT_ORT_VERSION = "1.23.2"
 
 ORT_FILES = (
-    "ort.min.mjs",
-    "ort.min.js",
+    "ort.wasm.min.js",
     "ort-wasm-simd-threaded.mjs",
     "ort-wasm-simd-threaded.wasm",
+)
+
+STALE_ORT_FILES = (
+    "ort.min.js",
+    "ort.min.mjs",
     "ort-wasm-simd-threaded.jsep.mjs",
     "ort-wasm-simd-threaded.jsep.wasm",
 )
@@ -67,8 +71,12 @@ def install_ort_web(version: str = DEFAULT_ORT_VERSION, dest_dir: Path = VENDOR_
                     "bytes": target.stat().st_size,
                     "sha256": sha256_file(target),
                 }
-    if "ort.min.mjs" not in copied and "ort.min.js" not in copied:
-        raise RuntimeError("onnxruntime-web 缺少核心腳本")
+    if "ort.wasm.min.js" not in copied:
+        raise RuntimeError("onnxruntime-web 缺少核心純 WASM 腳本 (ort.wasm.min.js)")
+    for stale in STALE_ORT_FILES:
+        stale_path = dest_dir / stale
+        if stale_path.is_file():
+            stale_path.unlink()
     return {"version": version, "files": copied}
 
 

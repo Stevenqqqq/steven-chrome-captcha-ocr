@@ -66,6 +66,9 @@ if (-not $SkipTests) {
     Invoke-Checked -FilePath $PythonExecutable -ArgumentList @(
         "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test*.py", "-v"
     )
+    Invoke-Checked -FilePath $PythonExecutable -ArgumentList @(
+        "-B", "scripts\build_mobile_userscript.py", "--check"
+    )
     Invoke-Checked -FilePath "node" -ArgumentList @(
         "--test",
         "tests\test_background.js",
@@ -96,7 +99,8 @@ if (-not $SkipTests) {
         "extension\popup_startup.js",
         "extension\site_profiles.js",
         "mobile\mobile_runtime.js",
-        "mobile\steven_captcha_ocr.user.js"
+        "mobile\steven_captcha_ocr.user.js",
+        "scripts\verify_offline_bundle.js"
     )
 }
 
@@ -134,6 +138,18 @@ Get-ChildItem -LiteralPath $BundleRoot | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $ReleaseRoot -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $RepoRoot "extension") -Destination (Join-Path $ReleaseRoot "extension") -Recurse -Force
+$StagedExtension = Join-Path $ReleaseRoot "extension"
+foreach ($CleanDir in @("vendor\ort", "models")) {
+    $TargetCleanDir = Join-Path $StagedExtension $CleanDir
+    if (Test-Path -LiteralPath $TargetCleanDir) {
+        Get-ChildItem -LiteralPath $TargetCleanDir -Force | Where-Object { $_.Name -ne ".gitkeep" } | Remove-Item -Recurse -Force
+    }
+}
+Invoke-Checked -FilePath $PythonExecutable -ArgumentList @(
+    "-B", "scripts\prepare_browser_bundle.py",
+    "--extension-dir", $StagedExtension,
+    "--public-release"
+)
 Copy-Item -LiteralPath (Join-Path $RepoRoot "README.md") -Destination $ReleaseRoot -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination $ReleaseRoot -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination $ReleaseRoot -Force
@@ -205,6 +221,18 @@ Compress-Archive -LiteralPath $ReleaseRoot -DestinationPath $ZipPath -Compressio
 $Hash = Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256
 "$($Hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($ZipPath))" |
     Set-Content -LiteralPath $ChecksumPath -Encoding ASCII
+
+# Verify the extracted release ZIP runs Chrome offline ONNX inference cleanly without StevenCaptchaOCR.exe.
+$VerifyTempDir = Join-Path ([IO.Path]::GetTempPath()) ("steven-ocr-zip-verify-" + [Guid]::NewGuid().ToString("N"))
+try {
+    Expand-Archive -LiteralPath $ZipPath -DestinationPath $VerifyTempDir -Force
+    $ExtractedExtension = Join-Path $VerifyTempDir "$PackageName\extension"
+    Invoke-Checked -FilePath "node" -ArgumentList @("scripts\verify_offline_bundle.js", $ExtractedExtension)
+} finally {
+    if (Test-Path -LiteralPath $VerifyTempDir) {
+        Remove-Item -LiteralPath $VerifyTempDir -Recurse -Force
+    }
+}
 
 Write-Host "Release package: $ZipPath"
 Write-Host "SHA-256: $($Hash.Hash.ToLowerInvariant())"

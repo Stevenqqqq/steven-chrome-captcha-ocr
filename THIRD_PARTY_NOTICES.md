@@ -5,7 +5,7 @@ This repository's source code is licensed under the MIT License. Third-party com
 ## Runtime dependencies
 
 - [ddddocr](https://github.com/sml2h3/ddddocr) — MIT License. The PyPI package includes its official ONNX models.
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime) — MIT License.
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) / [onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web) — MIT License. The browser offline runtime version is pinned in `scripts/prepare_browser_bundle.py` and `scripts/build_mobile_userscript.py`.
 - [Pillow](https://github.com/python-pillow/Pillow) — HPND License.
 
 The direct runtime versions are pinned in `requirements.txt`. Their Windows wheels also bring in transitive runtime components, including:

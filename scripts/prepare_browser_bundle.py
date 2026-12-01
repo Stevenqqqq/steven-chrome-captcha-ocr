@@ -83,13 +83,15 @@ def install_ort_web(version: str = DEFAULT_ORT_VERSION, dest_dir: Path = VENDOR_
 def sync_local_models(
     source_models_root: Path = ROOT / "models",
     dest_dir: Path = EXTENSION_MODELS_DIR,
+    *,
+    public_release: bool = False,
 ) -> dict:
     dest_dir.mkdir(parents=True, exist_ok=True)
     manifest: dict = {
         "schema_version": 2,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "local_only": True,
-        "public_redistributable": False,
+        "local_only": not public_release,
+        "public_redistributable": bool(public_release),
         "bundles": {},
     }
 
@@ -159,23 +161,32 @@ def sync_local_models(
             "files": files,
         }
 
-    universal_src = source_models_root / "universal"
-    if (universal_src / "custom.onnx").is_file() and (universal_src / "charsets.json").is_file():
-        universal_dst = dest_dir / "universal"
-        universal_dst.mkdir(parents=True, exist_ok=True)
-        files = {}
-        for name in ("custom.onnx", "charsets.json"):
-            target = universal_dst / name
-            shutil.copy2(universal_src / name, target)
-            files[name] = {
-                "bytes": target.stat().st_size,
-                "sha256": sha256_file(target),
+    universal_dst = dest_dir / "universal"
+    if public_release:
+        if universal_dst.exists():
+            shutil.rmtree(universal_dst)
+    else:
+        universal_src = source_models_root / "universal"
+        if (universal_src / "custom.onnx").is_file() and (universal_src / "charsets.json").is_file():
+            universal_dst.mkdir(parents=True, exist_ok=True)
+            files = {}
+            for name in ("custom.onnx", "charsets.json"):
+                target = universal_dst / name
+                shutil.copy2(universal_src / name, target)
+                files[name] = {
+                    "bytes": target.stat().st_size,
+                    "sha256": sha256_file(target),
+                }
+            manifest["bundles"]["universal"] = {
+                "kind": "variable_ctc",
+                "path": "models/universal",
+                "files": files,
             }
-        manifest["bundles"]["universal"] = {
-            "kind": "variable_ctc",
-            "path": "models/universal",
-            "files": files,
-        }
+
+    if public_release:
+        missing = [name for name in ("official", "fusion_v7") if name not in manifest["bundles"]]
+        if missing:
+            raise RuntimeError(f"公開發布包缺少必要離線模型：{', '.join(missing)}")
 
     (dest_dir / "bundle_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -187,15 +198,21 @@ def sync_local_models(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare local onnxruntime-web and model assets for Chrome MV3 offline OCR.")
     parser.add_argument("--ort-version", default=DEFAULT_ORT_VERSION)
+    parser.add_argument("--extension-dir", type=Path, default=EXTENSION_ROOT)
+    parser.add_argument("--public-release", action="store_true", help="Exclude optional custom universal models and require official + fusion_v7.")
     parser.add_argument("--skip-ort", action="store_true")
     parser.add_argument("--skip-models", action="store_true")
     args = parser.parse_args()
 
-    summary: dict = {}
+    ext_root = args.extension_dir.resolve()
+    ort_dir = ext_root / "vendor" / "ort"
+    models_dir = ext_root / "models"
+
+    summary: dict = {"extension_dir": str(ext_root), "public_release": bool(args.public_release)}
     if not args.skip_ort:
-        summary["ort"] = install_ort_web(args.ort_version)
+        summary["ort"] = install_ort_web(args.ort_version, dest_dir=ort_dir)
     if not args.skip_models:
-        summary["models"] = sync_local_models()
+        summary["models"] = sync_local_models(dest_dir=models_dir, public_release=args.public_release)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 

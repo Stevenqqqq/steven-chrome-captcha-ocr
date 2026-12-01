@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steven 驗證碼 OCR 助手（iPhone Safari 離線版）
 // @namespace    https://github.com/Stevenqqqq/steven-chrome-captcha-ocr
-// @version      2.0.4
+// @version      2.0.5
 // @description  在手機 Safari 本地以 ONNX WASM 離線辨識驗證碼並一鍵填入（不自動送出）
 // @author       Stevenqqqq
 // @match        http://*/*
